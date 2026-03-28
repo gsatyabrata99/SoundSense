@@ -188,9 +188,10 @@ const fb = StyleSheet.create({
 });
 
 // ─── Notification card ────────────────────────────────────────────────────────
-function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim }) {
+function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim, flashAnim }) {
   const u = URGENCY[item.urgency];
   const isUnread = !item.read;
+  const flashOpacity = flashAnim ? flashAnim.interpolate({ inputRange: [0, 1], outputRange: [0, 0.18] }) : null;
   return (
     <Animated.View style={{ opacity: fadeAnim }}>
       <TouchableOpacity activeOpacity={isUnread ? 0.85 : 1} onPress={() => isUnread && onRead(item.id)}>
@@ -200,6 +201,13 @@ function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim }) {
             ? { borderColor: u.border, backgroundColor: TW.slate50 }
             : { borderColor: 'rgba(15,118,110,0.09)', backgroundColor: TW.white },
         ]}>
+          {/* Flash overlay for new alerts */}
+          {flashOpacity && (
+            <Animated.View
+              style={[StyleSheet.absoluteFill, { backgroundColor: u.color, opacity: flashOpacity, borderRadius: 18 }]}
+              pointerEvents="none"
+            />
+          )}
           {/* Left urgency bar — coloured gradient */}
           <LinearGradient colors={u.barColors} style={styles.urgencyBar} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} />
 
@@ -247,6 +255,9 @@ export default function HomeScreen({ profile, onLogout }) {
   const fadeAnims = useRef(
     INITIAL_NOTIFICATIONS.reduce((acc, n) => { acc[n.id] = new Animated.Value(1); return acc; }, {})
   ).current;
+  const flashAnims = useRef(
+    INITIAL_NOTIFICATIONS.reduce((acc, n) => { acc[n.id] = new Animated.Value(0); return acc; }, {})
+  ).current;
   const seenTimestamps = useRef(new Set());
 
   const unread   = notifications.filter((n) => !n.read).length;
@@ -290,6 +301,14 @@ export default function HomeScreen({ profile, onLogout }) {
           setNotifications((prev) => [...newNotifs.slice().reverse(), ...prev]);
           newNotifs.forEach((n) => {
             Animated.timing(fadeAnims[n.id], { toValue: 1, duration: 450, useNativeDriver: true }).start();
+            flashAnims[n.id] = new Animated.Value(0);
+            Animated.loop(
+              Animated.sequence([
+                Animated.timing(flashAnims[n.id], { toValue: 1, duration: 250, useNativeDriver: true }),
+                Animated.timing(flashAnims[n.id], { toValue: 0, duration: 250, useNativeDriver: true }),
+              ]),
+              { iterations: 5 }
+            ).start();
           });
           const latest = newNotifs[newNotifs.length - 1];
           setToast(latest.title);
@@ -329,7 +348,7 @@ export default function HomeScreen({ profile, onLogout }) {
           <View style={styles.headerBrand}>
             <WaveformMark />
             <View style={{ marginLeft: 10 }}>
-              <Text style={styles.appName}>SilentSense</Text>
+              <Text style={styles.appName}>Sound Sense</Text>
               <Text style={styles.tagline}>Sound · Context · Care</Text>
             </View>
           </View>
@@ -418,6 +437,7 @@ export default function HomeScreen({ profile, onLogout }) {
 
       {/* ── List ────────────────────────────────────────────── */}
       <FlatList
+        style={{ flex: 1 }}
         data={notifications}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.list}
@@ -430,6 +450,7 @@ export default function HomeScreen({ profile, onLogout }) {
             onRead={markRead}
             onFeedback={setFeedback}
             fadeAnim={fadeAnims[item.id] ?? new Animated.Value(1)}
+            flashAnim={flashAnims[item.id] ?? null}
           />
         )}
       />

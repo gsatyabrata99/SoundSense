@@ -200,7 +200,7 @@ function StageLanding({ onStart }) {
             <View style={land.logoCircle}>
               <AnimatedWaveform size="large" />
             </View>
-            <Text style={land.appName}>SilentSense</Text>
+            <Text style={land.appName}>Sound Sense</Text>
             <Text style={land.tagline}>Sound · Context · Care</Text>
           </View>
 
@@ -292,7 +292,7 @@ function StepEmergency({ data, onChange, onSkip }) {
             <Text style={st.shieldTitle}>Your Safety Net</Text>
           </View>
           <Text style={st.shieldText}>
-            If SilentSense detects something critical — a glass break, alarm, or fall — we can contact this person on your behalf, even if you can't hear your phone.
+            If Sound Sense detects something critical — a glass break, alarm, or fall — we can contact this person on your behalf, even if you can't hear your phone.
           </Text>
         </View>
         <View style={st.card}>
@@ -365,7 +365,7 @@ function StageDone({ profile, onEnter }) {
           </Animated.View>
 
           <Text style={done.title}>You're all set!</Text>
-          <Text style={done.sub}>SilentSense is ready to protect you.</Text>
+          <Text style={done.sub}>Sound Sense is ready to protect you.</Text>
 
           <View style={done.summaryBox}>
             {[
@@ -384,7 +384,7 @@ function StageDone({ profile, onEnter }) {
           </View>
 
           <TouchableOpacity style={done.btn} onPress={onEnter} activeOpacity={0.88}>
-            <Text style={done.btnText}>Enter SilentSense</Text>
+            <Text style={done.btnText}>Enter Sound Sense</Text>
             <Feather name="arrow-right" size={20} color={C.navy} />
           </TouchableOpacity>
 
@@ -429,7 +429,7 @@ const CONTEXT_INFO = {
   elderly: {
     icon: 'heart', color: '#7C3AED', colorDim: '#F5F3FF', colorBorder: '#C4B5FD',
     title: 'Setting up on their behalf',
-    body:  "You're configuring SilentSense for someone else. Your relationship helps us personalise the language and escalation rules throughout the app.",
+    body:  "You're configuring Sound Sense for someone else. Your relationship helps us personalise the language and escalation rules throughout the app.",
   },
   child: {
     icon: 'lock', color: '#D97706', colorDim: '#FFFBEB', colorBorder: '#FCD34D',
