@@ -67,6 +67,30 @@ const ICON_MAP = {
   voice:     'mic',
 };
 
+// ─── Raw label → icon key ─────────────────────────────────────────────────────
+const LABEL_ICON_MAP = {
+  child_crying:  'baby',
+  alarm_beep:    'alarm',
+  alarm:         'alarm',
+  footsteps:     'footsteps',
+  door_open:     'footsteps',
+  water_running: 'water',
+  glass_break:   'glass',
+  birds:         'birds',
+  doorbell:      'doorbell',
+  raised_voices: 'voice',
+};
+
+function labelToTitle(label) {
+  return label.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') + ' Detected';
+}
+
+function formatElapsed(elapsed_s) {
+  if (elapsed_s < 60)   return 'Just now';
+  if (elapsed_s < 3600) return `${Math.floor(elapsed_s / 60)} min ago`;
+  return `${Math.floor(elapsed_s / 3600)} hr ago`;
+}
+
 function SoundIcon({ iconKey, size = 20 }) {
   // Monochromatic — all icons use the same slate-400 grey
   return <Feather name={ICON_MAP[iconKey] ?? 'volume-2'} size={size} color={TW.slate400} />;
@@ -218,28 +242,69 @@ export default function HomeScreen({ profile, onLogout }) {
   const [notifications, setNotifications] = useState(INITIAL_NOTIFICATIONS);
   const [feedbacks, setFeedbacks]         = useState({});
   const [toast, setToast]                 = useState(null);
+  const [scenarioRunning, setScenarioRunning] = useState(null);
   const toastAnim = useRef(new Animated.Value(0)).current;
   const fadeAnims = useRef(
     INITIAL_NOTIFICATIONS.reduce((acc, n) => { acc[n.id] = new Animated.Value(1); return acc; }, {})
   ).current;
+  const seenTimestamps = useRef(new Set());
 
   const unread   = notifications.filter((n) => !n.read).length;
   const critical = notifications.filter((n) => n.urgency === 'critical').length;
 
+  // Poll /state/latest every 2 seconds
   useEffect(() => {
-    const t = setTimeout(() => {
-      const incoming = { id: Date.now().toString(), urgency: 'high', iconKey: 'voice', title: 'Raised Voices Detected', context: 'Loud, elevated voices detected nearby — the situation may be escalating.', rawLabel: 'raised_voices', time: 'Just now', read: false };
-      fadeAnims[incoming.id] = new Animated.Value(0);
-      setNotifications((p) => [incoming, ...p]);
-      setToast(incoming.title);
-      Animated.timing(fadeAnims[incoming.id], { toValue: 1, duration: 450, useNativeDriver: true }).start();
-      Animated.sequence([
-        Animated.timing(toastAnim, { toValue: 1, duration: 280, useNativeDriver: true }),
-        Animated.delay(2800),
-        Animated.timing(toastAnim, { toValue: 0, duration: 280, useNativeDriver: true }),
-      ]).start(() => setToast(null));
-    }, 5000);
-    return () => clearTimeout(t);
+    async function pollState() {
+      try {
+        const res = await fetch(`${BASE_URL}/state/latest`);
+        if (!res.ok) return;
+        const data = await res.json();
+
+        setScenarioRunning(data.scenario_running ?? null);
+
+        const timeline  = data.timeline  ?? [];
+        const situation = data.situation ?? null;
+
+        const newNotifs = [];
+        timeline.forEach((item) => {
+          const key = String(item.timestamp);
+          if (seenTimestamps.current.has(key)) return;
+          seenTimestamps.current.add(key);
+
+          const id      = key;
+          const urgency = situation?.urgency ?? 'low';
+          fadeAnims[id] = new Animated.Value(0);
+          newNotifs.push({
+            id,
+            urgency,
+            iconKey: LABEL_ICON_MAP[item.label] ?? 'voice',
+            title:   labelToTitle(situation?.flag ?? item.label),
+            context: situation?.explanation ?? `Detected: ${item.label.replace(/_/g, ' ')}`,
+            rawLabel: item.label,
+            time:    formatElapsed(item.elapsed_s),
+            read:    false,
+          });
+        });
+
+        if (newNotifs.length > 0) {
+          setNotifications((prev) => [...newNotifs.slice().reverse(), ...prev]);
+          newNotifs.forEach((n) => {
+            Animated.timing(fadeAnims[n.id], { toValue: 1, duration: 450, useNativeDriver: true }).start();
+          });
+          const latest = newNotifs[newNotifs.length - 1];
+          setToast(latest.title);
+          Animated.sequence([
+            Animated.timing(toastAnim, { toValue: 1, duration: 280, useNativeDriver: true }),
+            Animated.delay(2800),
+            Animated.timing(toastAnim, { toValue: 0, duration: 280, useNativeDriver: true }),
+          ]).start(() => setToast(null));
+        }
+      } catch (_) {}
+    }
+
+    pollState();
+    const interval = setInterval(pollState, 2000);
+    return () => clearInterval(interval);
   }, []);
 
   const markRead    = (id) => setNotifications((p) => p.map((n) => n.id === id ? { ...n, read: true } : n));
@@ -279,6 +344,17 @@ export default function HomeScreen({ profile, onLogout }) {
 
       {/* ── Content area with very subtle light orbs ───────── */}
       <FloatingOrbs lightMode />
+
+      {/* ── Scenario running banner ─────────────────────────── */}
+      {scenarioRunning ? (
+        <View style={styles.scenarioBanner}>
+          <View style={styles.scenarioDot} />
+          <Text style={styles.scenarioBannerText}>
+            Scenario active:{' '}
+            <Text style={styles.scenarioBannerName}>{scenarioRunning.replace(/_/g, ' ')}</Text>
+          </Text>
+        </View>
+      ) : null}
 
       {/* ── Profile banner ──────────────────────────────────── */}
       {profile?.emergency?.contactName ? (
@@ -428,6 +504,17 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
   },
+
+  scenarioBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    marginHorizontal: 18, marginBottom: 10,
+    backgroundColor: 'rgba(220,252,231,0.90)',
+    borderRadius: 12, borderWidth: 1, borderColor: 'rgba(22,163,74,0.25)',
+    paddingHorizontal: 14, paddingVertical: 9,
+  },
+  scenarioDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: TW.green600 },
+  scenarioBannerText: { fontFamily: 'Domine_400Regular', color: TW.slate600, fontSize: 13 },
+  scenarioBannerName: { fontFamily: 'Domine_700Bold', color: TW.green600, textTransform: 'capitalize' },
 
   profileBanner: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
