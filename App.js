@@ -4,10 +4,10 @@ import { useFonts, Domine_400Regular, Domine_700Bold } from '@expo-google-fonts/
 import AppNavigator from './src/navigation/AppNavigator';
 
 export default function App() {
-  const [fontsLoaded] = useFonts({ Domine_400Regular, Domine_700Bold });
+  const [fontsLoaded, fontError] = useFonts({ Domine_400Regular, Domine_700Bold });
 
-  // Show a plain indigo splash while fonts load
-  if (!fontsLoaded) return <View style={{ flex: 1, backgroundColor: '#1E1B4B' }} />;
+  // Show splash while fonts load; proceed anyway if they fail (web fonts can time out)
+  if (!fontsLoaded && !fontError) return <View style={{ flex: 1, backgroundColor: '#1E1B4B' }} />;
 
   return <AppNavigator />;
 }

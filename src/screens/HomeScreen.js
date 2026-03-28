@@ -6,7 +6,8 @@ import {
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import FloatingOrbs from '../components/FloatingOrbs';
-import { BASE_URL } from '../config';
+import MicrophoneStreamer from '../components/MicrophoneStreamer';
+import { BASE_URL, WS_BASE_URL } from '../config';
 
 // ─── Tailwind palette (only what we need) ─────────────────────────────────────
 const TW = {
@@ -81,6 +82,16 @@ const LABEL_ICON_MAP = {
   raised_voices: 'voice',
 };
 
+// ─── Mic status display config ────────────────────────────────────────────────
+const MIC_STATUS = {
+  idle:                  { dot: TW.slate300,  color: TW.slate400,  label: 'IDLE' },
+  requesting_permission: { dot: TW.amber600,  color: TW.amber600,  label: 'MIC?' },
+  connecting:            { dot: TW.amber600,  color: TW.amber600,  label: 'CONN' },
+  streaming:             { dot: TW.green600,  color: TW.green600,  label: 'LIVE' },
+  reconnecting:          { dot: '#FB923C',    color: '#FB923C',    label: 'SYNC' },
+  error:                 { dot: TW.red600,    color: TW.red600,    label: 'ERR'  },
+};
+
 function labelToTitle(label) {
   return label.split('_').map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') + ' Detected';
 }
@@ -98,13 +109,13 @@ function SoundIcon({ iconKey, size = 20 }) {
 
 // ─── Notifications ────────────────────────────────────────────────────────────
 const INITIAL_NOTIFICATIONS = [
-  { id:'1', urgency:'critical', iconKey:'baby',      title:'Child Crying Detected',  context:'Sudden, sustained child crying detected — this may need your immediate attention.',             rawLabel:'child_crying',          time:'Just now',  read:false },
-  { id:'2', urgency:'high',     iconKey:'alarm',     title:'Alarm Sounding',          context:'Alarm beep repeated 3 times in 30 seconds — urgent action may be required.',                    rawLabel:'alarm_beep',            time:'1 min ago', read:false },
-  { id:'3', urgency:'medium',   iconKey:'footsteps', title:'Someone Entered',         context:'Footsteps followed by a door opening — someone may have just entered the space.',                rawLabel:'footsteps · door_open', time:'4 min ago', read:false },
-  { id:'4', urgency:'medium',   iconKey:'water',     title:'Water Left Running',      context:'Tap has been running for over 2 minutes — you may have left the water on.',                      rawLabel:'water_running',         time:'12 min ago',read:true  },
-  { id:'5', urgency:'critical', iconKey:'glass',     title:'Glass Break Detected',    context:'A sharp sudden impact sound — a glass or window may have broken nearby.',                        rawLabel:'glass_break',           time:'18 min ago',read:true  },
-  { id:'6', urgency:'low',      iconKey:'birds',     title:'Calm Environment',        context:'Background birdsong only — your environment is currently quiet and safe.',                        rawLabel:'birds',                 time:'30 min ago',read:true  },
-  { id:'7', urgency:'medium',   iconKey:'doorbell',  title:'Doorbell Rang',           context:'Doorbell sound detected — someone may be waiting at your door.',                                 rawLabel:'doorbell',              time:'1 hr ago',  read:true  },
+  { id:'1', urgency:'critical', iconKey:'baby',      title:'Child Crying Detected',  context:'Sudden, sustained child crying detected — this may need your immediate attention.',             rawLabel:'child_crying',          time:'Just now',  read:false, source:'demo' },
+  { id:'2', urgency:'high',     iconKey:'alarm',     title:'Alarm Sounding',          context:'Alarm beep repeated 3 times in 30 seconds — urgent action may be required.',                    rawLabel:'alarm_beep',            time:'1 min ago', read:false, source:'demo' },
+  { id:'3', urgency:'medium',   iconKey:'footsteps', title:'Someone Entered',         context:'Footsteps followed by a door opening — someone may have just entered the space.',                rawLabel:'footsteps · door_open', time:'4 min ago', read:false, source:'demo' },
+  { id:'4', urgency:'medium',   iconKey:'water',     title:'Water Left Running',      context:'Tap has been running for over 2 minutes — you may have left the water on.',                      rawLabel:'water_running',         time:'12 min ago',read:true,  source:'demo' },
+  { id:'5', urgency:'critical', iconKey:'glass',     title:'Glass Break Detected',    context:'A sharp sudden impact sound — a glass or window may have broken nearby.',                        rawLabel:'glass_break',           time:'18 min ago',read:true,  source:'demo' },
+  { id:'6', urgency:'low',      iconKey:'birds',     title:'Calm Environment',        context:'Background birdsong only — your environment is currently quiet and safe.',                        rawLabel:'birds',                 time:'30 min ago',read:true,  source:'demo' },
+  { id:'7', urgency:'medium',   iconKey:'doorbell',  title:'Doorbell Rang',           context:'Doorbell sound detected — someone may be waiting at your door.',                                 rawLabel:'doorbell',              time:'1 hr ago',  read:true,  source:'demo' },
 ];
 
 async function postFeedback(id, label, verdict) {
@@ -188,7 +199,7 @@ const fb = StyleSheet.create({
 });
 
 // ─── Notification card ────────────────────────────────────────────────────────
-function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim }) {
+function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim, flashAnim }) {
   const u = URGENCY[item.urgency];
   const isUnread = !item.read;
   return (
@@ -200,6 +211,13 @@ function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim }) {
             ? { borderColor: u.border, backgroundColor: TW.slate50 }
             : { borderColor: 'rgba(15,118,110,0.09)', backgroundColor: TW.white },
         ]}>
+          {/* Flash overlay — fades out on new live alerts */}
+          {flashAnim && (
+            <Animated.View
+              pointerEvents="none"
+              style={[StyleSheet.absoluteFill, { borderRadius: 17, backgroundColor: u.dim, opacity: flashAnim }]}
+            />
+          )}
           {/* Left urgency bar — coloured gradient */}
           <LinearGradient colors={u.barColors} style={styles.urgencyBar} start={{ x: 0, y: 0 }} end={{ x: 0, y: 1 }} />
 
@@ -217,6 +235,12 @@ function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim }) {
                   <Text style={styles.sep}>·</Text>
                   <Feather name="clock" size={9} color={TW.slate400} />
                   <Text style={styles.cardTime}>{item.time}</Text>
+                  <Text style={styles.sep}>·</Text>
+                  <View style={item.source === 'live' ? styles.sourceBadgeLive : styles.sourceBadgeDemo}>
+                    <Text style={item.source === 'live' ? styles.sourceLiveText : styles.sourceDemoText}>
+                      {item.source === 'live' ? '● LIVE' : 'DEMO'}
+                    </Text>
+                  </View>
                 </View>
               </View>
               <UrgencyPill urgency={item.urgency} />
@@ -243,9 +267,16 @@ export default function HomeScreen({ profile, onLogout }) {
   const [feedbacks, setFeedbacks]         = useState({});
   const [toast, setToast]                 = useState(null);
   const [scenarioRunning, setScenarioRunning] = useState(null);
+  const [micStatus, setMicStatus]         = useState('idle');
+  const [micError, setMicError]           = useState(null);
+  const [backendStatus, setBackendStatus] = useState('connecting'); // 'connecting'|'ok'|'error'
+  const [backendError, setBackendError]   = useState(null);
   const toastAnim = useRef(new Animated.Value(0)).current;
-  const fadeAnims = useRef(
+  const fadeAnims  = useRef(
     INITIAL_NOTIFICATIONS.reduce((acc, n) => { acc[n.id] = new Animated.Value(1); return acc; }, {})
+  ).current;
+  const flashAnims = useRef(
+    INITIAL_NOTIFICATIONS.reduce((acc, n) => { acc[n.id] = new Animated.Value(0); return acc; }, {})
   ).current;
   const seenTimestamps = useRef(new Set());
 
@@ -257,8 +288,14 @@ export default function HomeScreen({ profile, onLogout }) {
     async function pollState() {
       try {
         const res = await fetch(`${BASE_URL}/state/latest`);
-        if (!res.ok) return;
+        if (!res.ok) {
+          setBackendStatus('error');
+          setBackendError(`Backend returned ${res.status}`);
+          return;
+        }
         const data = await res.json();
+        setBackendStatus('ok');
+        setBackendError(null);
 
         setScenarioRunning(data.scenario_running ?? null);
 
@@ -273,23 +310,28 @@ export default function HomeScreen({ profile, onLogout }) {
 
           const id      = key;
           const urgency = situation?.urgency ?? 'low';
-          fadeAnims[id] = new Animated.Value(0);
+          fadeAnims[id]  = new Animated.Value(0);
+          flashAnims[id] = new Animated.Value(1); // starts fully lit, fades out
           newNotifs.push({
             id,
             urgency,
-            iconKey: LABEL_ICON_MAP[item.label] ?? 'voice',
-            title:   labelToTitle(situation?.flag ?? item.label),
-            context: situation?.explanation ?? `Detected: ${item.label.replace(/_/g, ' ')}`,
+            iconKey:  LABEL_ICON_MAP[item.label] ?? 'voice',
+            title:    labelToTitle(situation?.flag ?? item.label),
+            context:  situation?.explanation ?? `Detected: ${item.label.replace(/_/g, ' ')}`,
             rawLabel: item.label,
-            time:    formatElapsed(item.elapsed_s),
-            read:    false,
+            time:     formatElapsed(item.elapsed_s),
+            read:     false,
+            source:   'live',
           });
         });
 
         if (newNotifs.length > 0) {
           setNotifications((prev) => [...newNotifs.slice().reverse(), ...prev]);
           newNotifs.forEach((n) => {
+            // Fade card in
             Animated.timing(fadeAnims[n.id], { toValue: 1, duration: 450, useNativeDriver: true }).start();
+            // Flash overlay fades out over 1.4s — gives the "new alert" glow
+            Animated.timing(flashAnims[n.id], { toValue: 0, duration: 1400, useNativeDriver: true }).start();
           });
           const latest = newNotifs[newNotifs.length - 1];
           setToast(latest.title);
@@ -299,7 +341,16 @@ export default function HomeScreen({ profile, onLogout }) {
             Animated.timing(toastAnim, { toValue: 0, duration: 280, useNativeDriver: true }),
           ]).start(() => setToast(null));
         }
-      } catch (_) {}
+      } catch (err) {
+        setBackendStatus('error');
+        const msg = err?.message ?? '';
+        if (msg.includes('Network') || msg.includes('fetch') || msg === 'Failed to fetch') {
+          setBackendError('Cannot reach backend — check CORS or network');
+        } else {
+          setBackendError(msg || 'Polling failed');
+        }
+        console.warn('[HomeScreen] pollState error:', msg);
+      }
     }
 
     pollState();
@@ -389,12 +440,35 @@ export default function HomeScreen({ profile, onLogout }) {
         <View style={styles.statDiv} />
         <View style={styles.statItem}>
           <View style={styles.liveDotWrap}>
-            <View style={styles.liveDot} />
+            <View style={[styles.liveDot, { backgroundColor: MIC_STATUS[micStatus]?.dot ?? TW.slate300 }]} />
           </View>
-          <Text style={[styles.statVal, { color: TW.green600, fontSize: 13 }]}>LIVE</Text>
-          <Text style={styles.statLbl}>STATUS</Text>
+          <Text style={[styles.statVal, { color: MIC_STATUS[micStatus]?.color ?? TW.slate400, fontSize: 13 }]}>
+            {MIC_STATUS[micStatus]?.label ?? 'IDLE'}
+          </Text>
+          <Text style={styles.statLbl}>MIC</Text>
         </View>
       </View>
+
+      {/* ── Mic streamer (invisible — streams continuously) ──── */}
+      <MicrophoneStreamer
+        protocol="websocket"
+        wsUrl={`${WS_BASE_URL}/ws/audio`}
+        httpUrl={`${BASE_URL}/audio/stream`}
+        chunkDurationMs={250}
+        onStatusChange={setMicStatus}
+        onError={setMicError}
+      />
+
+      {/* ── Mic error banner ─────────────────────────────────── */}
+      {micError && (
+        <View style={styles.micErrorBanner}>
+          <Feather name="mic-off" size={14} color={TW.red600} />
+          <Text style={styles.micErrorText} numberOfLines={2}>{micError}</Text>
+          <TouchableOpacity onPress={() => setMicError(null)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <Feather name="x" size={14} color={TW.red600} />
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* ── Section header ──────────────────────────────────── */}
       <View style={styles.sectionRow}>
@@ -405,9 +479,22 @@ export default function HomeScreen({ profile, onLogout }) {
               <Text style={styles.unreadBubbleText}>{unread}</Text>
             </View>
           )}
+          {/* Backend polling status dot */}
+          <View style={styles.backendDotRow}>
+            <View style={[styles.backendDot, {
+              backgroundColor: backendStatus === 'ok' ? TW.green600
+                             : backendStatus === 'error' ? TW.red600
+                             : TW.amber600,
+            }]} />
+            <Text style={styles.backendDotLabel}>
+              {backendStatus === 'ok' ? 'API' : backendStatus === 'error' ? 'NO API' : 'API…'}
+            </Text>
+          </View>
         </View>
         <View style={styles.sectionRight}>
-          <Text style={styles.feedbackHint}>Rate alerts to improve AI</Text>
+          <Text style={styles.feedbackHint}>
+            {backendStatus === 'error' ? (backendError ?? 'Backend unreachable') : 'Rate alerts to improve AI'}
+          </Text>
           {unread > 0 && (
             <TouchableOpacity onPress={markAllRead}>
               <Text style={styles.markAll}>Clear all</Text>
@@ -429,7 +516,8 @@ export default function HomeScreen({ profile, onLogout }) {
             feedback={feedbacks[item.id] ?? null}
             onRead={markRead}
             onFeedback={setFeedback}
-            fadeAnim={fadeAnims[item.id] ?? new Animated.Value(1)}
+            fadeAnim={fadeAnims[item.id]  ?? new Animated.Value(1)}
+            flashAnim={flashAnims[item.id] ?? null}
           />
         )}
       />
@@ -605,4 +693,37 @@ const styles = StyleSheet.create({
   toastBody:   { flex: 1, paddingVertical: 11, paddingHorizontal: 14 },
   toastLabel: { fontFamily: 'Domine_700Bold', color: TW.red600, fontSize: 9, letterSpacing: 1.8, marginBottom: 2 },
   toastText:  { fontFamily: 'Domine_700Bold', color: TW.slate900, fontSize: 13 },
+
+  backendDotRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  backendDot:    { width: 7, height: 7, borderRadius: 4 },
+  backendDotLabel: { fontFamily: 'Domine_700Bold', fontSize: 9, color: TW.slate500, letterSpacing: 0.8 },
+
+  sourceBadgeLive: {
+    backgroundColor: TW.green100,
+    borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1,
+    borderWidth: 1, borderColor: TW.green300,
+  },
+  sourceBadgeDemo: {
+    backgroundColor: TW.slate100,
+    borderRadius: 4, paddingHorizontal: 5, paddingVertical: 1,
+    borderWidth: 1, borderColor: TW.slate300,
+  },
+  sourceLiveText: {
+    fontFamily: 'Domine_700Bold', color: TW.green600, fontSize: 8, letterSpacing: 0.8,
+  },
+  sourceDemoText: {
+    fontFamily: 'Domine_400Regular', color: TW.slate400, fontSize: 8, letterSpacing: 0.8,
+  },
+
+  micErrorBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    marginHorizontal: 18, marginBottom: 10,
+    backgroundColor: TW.red100,
+    borderRadius: 12, borderWidth: 1, borderColor: TW.red300,
+    paddingHorizontal: 14, paddingVertical: 10,
+  },
+  micErrorText: {
+    flex: 1,
+    fontFamily: 'Domine_400Regular', color: TW.red600, fontSize: 12,
+  },
 });
