@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
-  Animated, SafeAreaView, StatusBar,
+  Animated, SafeAreaView, StatusBar, Modal,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
@@ -245,20 +245,103 @@ function NotifCard({ item, feedback, onRead, onFeedback, fadeAnim, flashAnim }) 
   );
 }
 
+// ─── Emergency Flash Card ─────────────────────────────────────────────────────
+function EmergencyFlashCard({ data, anim, onDismiss }) {
+  if (!data) return null;
+  return (
+    <Modal transparent animationType="none" visible statusBarTranslucent>
+      <Animated.View style={[efc.overlay, { opacity: anim }]}>
+        <View style={efc.card}>
+          <View style={efc.iconCircle}>
+            <Feather name="phone-call" size={30} color="#fff" />
+          </View>
+          <Text style={efc.sentLabel}>EMERGENCY MESSAGE SENT</Text>
+          <Text style={efc.alertTitle}>{data.alertTitle}</Text>
+          <Text style={efc.message}>
+            You did not acknowledge this alert.{'\n'}An emergency message has been sent to:
+          </Text>
+          <Text style={efc.contactName}>{data.contactName}</Text>
+          {!!data.contactPhone && (
+            <Text style={efc.contactPhone}>{data.contactPhone}</Text>
+          )}
+          <TouchableOpacity style={efc.dismissBtn} onPress={onDismiss} activeOpacity={0.8}>
+            <Feather name="check" size={15} color="#fff" style={{ marginRight: 8 }} />
+            <Text style={efc.dismissText}>I'm Safe — Dismiss</Text>
+          </TouchableOpacity>
+        </View>
+      </Animated.View>
+    </Modal>
+  );
+}
+const efc = StyleSheet.create({
+  overlay: {
+    flex: 1, backgroundColor: 'rgba(7,15,12,0.82)',
+    alignItems: 'center', justifyContent: 'center', padding: 24,
+  },
+  card: {
+    width: '100%', backgroundColor: '#fff',
+    borderRadius: 24, alignItems: 'center',
+    paddingHorizontal: 28, paddingTop: 36, paddingBottom: 32,
+    borderWidth: 2, borderColor: TW.red300,
+    shadowColor: TW.red600, shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.35, shadowRadius: 20, elevation: 16,
+  },
+  iconCircle: {
+    width: 68, height: 68, borderRadius: 34,
+    backgroundColor: TW.red600,
+    alignItems: 'center', justifyContent: 'center',
+    marginBottom: 18,
+    shadowColor: TW.red600, shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.45, shadowRadius: 10, elevation: 8,
+  },
+  sentLabel: {
+    fontFamily: 'Domine_700Bold', fontSize: 11, letterSpacing: 2.2,
+    color: TW.red600, marginBottom: 10,
+  },
+  alertTitle: {
+    fontFamily: 'Domine_700Bold', fontSize: 18, color: TW.slate900,
+    textAlign: 'center', marginBottom: 14, lineHeight: 26,
+  },
+  message: {
+    fontFamily: 'Domine_400Regular', fontSize: 14, color: TW.slate600,
+    textAlign: 'center', lineHeight: 22, marginBottom: 16,
+  },
+  contactName: {
+    fontFamily: 'Domine_700Bold', fontSize: 20, color: TW.teal700,
+    textAlign: 'center', marginBottom: 4,
+  },
+  contactPhone: {
+    fontFamily: 'Domine_400Regular', fontSize: 14, color: TW.slate500,
+    textAlign: 'center', marginBottom: 20, letterSpacing: 0.5,
+  },
+  dismissBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    marginTop: 20, backgroundColor: TW.teal700,
+    borderRadius: 14, paddingVertical: 14, paddingHorizontal: 32,
+    width: '100%',
+  },
+  dismissText: {
+    fontFamily: 'Domine_700Bold', fontSize: 15, color: '#fff', letterSpacing: 0.4,
+  },
+});
+
 // ─── Main ─────────────────────────────────────────────────────────────────────
 export default function HomeScreen({ profile, onLogout }) {
   const [notifications, setNotifications] = useState(INITIAL_NOTIFICATIONS);
   const [feedbacks, setFeedbacks]         = useState({});
   const [toast, setToast]                 = useState(null);
   const [scenarioRunning, setScenarioRunning] = useState(null);
+  const [emergencyFlash, setEmergencyFlash]   = useState(null);
   const toastAnim = useRef(new Animated.Value(0)).current;
+  const emergencyFlashAnim = useRef(new Animated.Value(0)).current;
   const fadeAnims = useRef(
     INITIAL_NOTIFICATIONS.reduce((acc, n) => { acc[n.id] = new Animated.Value(1); return acc; }, {})
   ).current;
   const flashAnims = useRef(
     INITIAL_NOTIFICATIONS.reduce((acc, n) => { acc[n.id] = new Animated.Value(0); return acc; }, {})
   ).current;
-  const seenTimestamps = useRef(new Set());
+  const seenTimestamps   = useRef(new Set());
+  const emergencyTimers  = useRef({});
 
   const unread   = notifications.filter((n) => !n.read).length;
   const critical = notifications.filter((n) => n.urgency === 'critical').length;
@@ -309,6 +392,26 @@ export default function HomeScreen({ profile, onLogout }) {
               ]),
               { iterations: 5 }
             ).start();
+
+            // Start 30-second emergency timer for high / critical alerts
+            if (n.urgency === 'high' || n.urgency === 'critical') {
+              emergencyTimers.current[n.id] = setTimeout(() => {
+                delete emergencyTimers.current[n.id];
+                setNotifications((prev) => {
+                  const still = prev.find((x) => x.id === n.id);
+                  if (still && !still.read) {
+                    emergencyFlashAnim.setValue(0);
+                    setEmergencyFlash({
+                      alertTitle:   n.title,
+                      contactName:  profile?.emergency?.contactName  || 'Emergency Contact',
+                      contactPhone: profile?.emergency?.contactPhone || '',
+                    });
+                    Animated.timing(emergencyFlashAnim, { toValue: 1, duration: 350, useNativeDriver: true }).start();
+                  }
+                  return prev;
+                });
+              }, 30000);
+            }
           });
           const latest = newNotifs[newNotifs.length - 1];
           setToast(latest.title);
@@ -323,11 +426,26 @@ export default function HomeScreen({ profile, onLogout }) {
 
     pollState();
     const interval = setInterval(pollState, 2000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      Object.values(emergencyTimers.current).forEach(clearTimeout);
+    };
   }, []);
 
-  const markRead    = (id) => setNotifications((p) => p.map((n) => n.id === id ? { ...n, read: true } : n));
-  const markAllRead = ()   => setNotifications((p) => p.map((n) => ({ ...n, read: true })));
+  const markRead = (id) => {
+    if (emergencyTimers.current[id]) {
+      clearTimeout(emergencyTimers.current[id]);
+      delete emergencyTimers.current[id];
+    }
+    setNotifications((p) => p.map((n) => n.id === id ? { ...n, read: true } : n));
+  };
+  const markAllRead = () => {
+    Object.keys(emergencyTimers.current).forEach((id) => {
+      clearTimeout(emergencyTimers.current[id]);
+      delete emergencyTimers.current[id];
+    });
+    setNotifications((p) => p.map((n) => ({ ...n, read: true })));
+  };
   const setFeedback = (id, v) => setFeedbacks((p) => ({ ...p, [id]: v }));
 
   return (
@@ -465,6 +583,13 @@ export default function HomeScreen({ profile, onLogout }) {
           </View>
         </Animated.View>
       )}
+
+      {/* ── Emergency Flash Card ────────────────────────────── */}
+      <EmergencyFlashCard
+        data={emergencyFlash}
+        anim={emergencyFlashAnim}
+        onDismiss={() => setEmergencyFlash(null)}
+      />
     </SafeAreaView>
   );
 }
