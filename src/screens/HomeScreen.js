@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, FlatList, TouchableOpacity,
-  Animated, SafeAreaView, StatusBar, Modal,
+  Animated, SafeAreaView, StatusBar, Modal, Linking,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Feather } from '@expo/vector-icons';
 import FloatingOrbs from '../components/FloatingOrbs';
 import { BASE_URL } from '../config';
+import { useAudioStream } from '../hooks/useAudioStream';
 
 // ─── Tailwind palette (only what we need) ─────────────────────────────────────
 const TW = {
@@ -130,6 +131,47 @@ function WaveformMark() {
 const wf = StyleSheet.create({
   wrap: { flexDirection: 'row', alignItems: 'flex-end', gap: 2.5 },
   bar:  { width: 3, borderRadius: 2, backgroundColor: '#4ADE80' },
+});
+
+// ─── Mic status indicator — non-interactive, lives in header ─────────────────
+// Status → colour:  requesting=amber  listening=green  disconnected=slate  denied=red
+const MIC_STATUS_COLOR = {
+  requesting:   '#D97706', // amber-600
+  listening:    '#16A34A', // green-600
+  disconnected: '#94A3B8', // slate-400
+  denied:       '#DC2626', // red-600
+};
+
+function MicStatus({ streamStatus }) {
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    if (streamStatus === 'listening' || streamStatus === 'requesting') {
+      const loop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(pulseAnim, { toValue: 0.25, duration: 750, useNativeDriver: true }),
+          Animated.timing(pulseAnim, { toValue: 1,    duration: 750, useNativeDriver: true }),
+        ]),
+      );
+      loop.start();
+      return () => loop.stop();
+    }
+    pulseAnim.setValue(1);
+  }, [streamStatus]);
+
+  const color = MIC_STATUS_COLOR[streamStatus] ?? MIC_STATUS_COLOR.disconnected;
+  const icon  = streamStatus === 'denied' ? 'mic-off' : 'mic';
+
+  return (
+    <View style={ms.wrap}>
+      <Animated.View style={[ms.dot, { backgroundColor: color, opacity: pulseAnim }]} />
+      <Feather name={icon} size={11} color={color} />
+    </View>
+  );
+}
+const ms = StyleSheet.create({
+  wrap: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 6, paddingVertical: 6 },
+  dot:  { width: 6, height: 6, borderRadius: 3 },
 });
 
 // ─── Urgency pill — small coloured badge, kept coloured for quick triage ──────
@@ -346,81 +388,104 @@ export default function HomeScreen({ profile, onLogout }) {
   const unread   = notifications.filter((n) => !n.read).length;
   const critical = notifications.filter((n) => n.urgency === 'critical').length;
 
-  // Poll /state/latest every 2 seconds
+  // Ref used to gate REST polling when the WebSocket is healthy.
+  // Updated synchronously from isWsActive state (see effect below).
+  const isWsActiveRef = useRef(false);
+
+  // ── Shared state-snapshot processor ───────────────────────────────────────
+  // Called by both the WebSocket onSnapshot callback and the REST pollState
+  // fallback. Identical logic; both paths produce the same notification shape.
+  function processStateData(data) {
+    setScenarioRunning(data.scenario_running ?? null);
+
+    const timeline  = data.timeline  ?? [];
+    const situation = data.situation ?? null;
+
+    const newNotifs = [];
+    timeline.forEach((item) => {
+      const key = String(item.timestamp);
+      if (seenTimestamps.current.has(key)) return;
+      seenTimestamps.current.add(key);
+
+      const id      = key;
+      const urgency = situation?.urgency ?? 'low';
+      fadeAnims[id] = new Animated.Value(0);
+      newNotifs.push({
+        id,
+        urgency,
+        iconKey: LABEL_ICON_MAP[item.label] ?? 'voice',
+        title:   labelToTitle(situation?.flag ?? item.label),
+        context: situation?.explanation ?? `Detected: ${item.label.replace(/_/g, ' ')}`,
+        rawLabel: item.label,
+        time:    formatElapsed(item.elapsed_s),
+        read:    false,
+      });
+    });
+
+    if (newNotifs.length === 0) return;
+
+    setNotifications((prev) => [...newNotifs.slice().reverse(), ...prev]);
+    newNotifs.forEach((n) => {
+      Animated.timing(fadeAnims[n.id], { toValue: 1, duration: 450, useNativeDriver: true }).start();
+      flashAnims[n.id] = new Animated.Value(0);
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(flashAnims[n.id], { toValue: 1, duration: 250, useNativeDriver: true }),
+          Animated.timing(flashAnims[n.id], { toValue: 0, duration: 250, useNativeDriver: true }),
+        ]),
+        { iterations: 5 }
+      ).start();
+
+      // Start 30-second emergency timer for high / critical alerts
+      if (n.urgency === 'high' || n.urgency === 'critical') {
+        emergencyTimers.current[n.id] = setTimeout(() => {
+          delete emergencyTimers.current[n.id];
+          setNotifications((prev) => {
+            const still = prev.find((x) => x.id === n.id);
+            if (still && !still.read) {
+              emergencyFlashAnim.setValue(0);
+              setEmergencyFlash({
+                alertTitle:   n.title,
+                contactName:  profile?.emergency?.contactName  || 'Emergency Contact',
+                contactPhone: profile?.emergency?.contactPhone || '',
+              });
+              Animated.timing(emergencyFlashAnim, { toValue: 1, duration: 350, useNativeDriver: true }).start();
+            }
+            return prev;
+          });
+        }, 30000);
+      }
+    });
+    const latest = newNotifs[newNotifs.length - 1];
+    setToast(latest.title);
+    Animated.sequence([
+      Animated.timing(toastAnim, { toValue: 1, duration: 280, useNativeDriver: true }),
+      Animated.delay(2800),
+      Animated.timing(toastAnim, { toValue: 0, duration: 280, useNativeDriver: true }),
+    ]).start(() => setToast(null));
+  }
+
+  // ── WebSocket + mic capture (primary path) ────────────────────────────────
+  const { streamStatus, isWsActive } = useAudioStream({
+    onSnapshot: processStateData,
+  });
+
+  // Keep the ref in sync so pollState() can gate without a stale closure.
+  useEffect(() => {
+    isWsActiveRef.current = isWsActive;
+  }, [isWsActive]);
+
+  // ── REST polling (fallback when WebSocket is not connected) ───────────────
+  // pollState() is a no-op while isWsActiveRef.current is true, so it safely
+  // runs on its interval regardless of WS state — no interval management needed.
+  // Error handling: mirrors the original catch(_){} / !res.ok return pattern.
   useEffect(() => {
     async function pollState() {
+      if (isWsActiveRef.current) return; // WS is healthy — skip REST fetch
       try {
         const res = await fetch(`${BASE_URL}/state/latest`);
         if (!res.ok) return;
-        const data = await res.json();
-
-        setScenarioRunning(data.scenario_running ?? null);
-
-        const timeline  = data.timeline  ?? [];
-        const situation = data.situation ?? null;
-
-        const newNotifs = [];
-        timeline.forEach((item) => {
-          const key = String(item.timestamp);
-          if (seenTimestamps.current.has(key)) return;
-          seenTimestamps.current.add(key);
-
-          const id      = key;
-          const urgency = situation?.urgency ?? 'low';
-          fadeAnims[id] = new Animated.Value(0);
-          newNotifs.push({
-            id,
-            urgency,
-            iconKey: LABEL_ICON_MAP[item.label] ?? 'voice',
-            title:   labelToTitle(situation?.flag ?? item.label),
-            context: situation?.explanation ?? `Detected: ${item.label.replace(/_/g, ' ')}`,
-            rawLabel: item.label,
-            time:    formatElapsed(item.elapsed_s),
-            read:    false,
-          });
-        });
-
-        if (newNotifs.length > 0) {
-          setNotifications((prev) => [...newNotifs.slice().reverse(), ...prev]);
-          newNotifs.forEach((n) => {
-            Animated.timing(fadeAnims[n.id], { toValue: 1, duration: 450, useNativeDriver: true }).start();
-            flashAnims[n.id] = new Animated.Value(0);
-            Animated.loop(
-              Animated.sequence([
-                Animated.timing(flashAnims[n.id], { toValue: 1, duration: 250, useNativeDriver: true }),
-                Animated.timing(flashAnims[n.id], { toValue: 0, duration: 250, useNativeDriver: true }),
-              ]),
-              { iterations: 5 }
-            ).start();
-
-            // Start 30-second emergency timer for high / critical alerts
-            if (n.urgency === 'high' || n.urgency === 'critical') {
-              emergencyTimers.current[n.id] = setTimeout(() => {
-                delete emergencyTimers.current[n.id];
-                setNotifications((prev) => {
-                  const still = prev.find((x) => x.id === n.id);
-                  if (still && !still.read) {
-                    emergencyFlashAnim.setValue(0);
-                    setEmergencyFlash({
-                      alertTitle:   n.title,
-                      contactName:  profile?.emergency?.contactName  || 'Emergency Contact',
-                      contactPhone: profile?.emergency?.contactPhone || '',
-                    });
-                    Animated.timing(emergencyFlashAnim, { toValue: 1, duration: 350, useNativeDriver: true }).start();
-                  }
-                  return prev;
-                });
-              }, 30000);
-            }
-          });
-          const latest = newNotifs[newNotifs.length - 1];
-          setToast(latest.title);
-          Animated.sequence([
-            Animated.timing(toastAnim, { toValue: 1, duration: 280, useNativeDriver: true }),
-            Animated.delay(2800),
-            Animated.timing(toastAnim, { toValue: 0, duration: 280, useNativeDriver: true }),
-          ]).start(() => setToast(null));
-        }
+        processStateData(await res.json());
       } catch (_) {}
     }
 
@@ -471,6 +536,9 @@ export default function HomeScreen({ profile, onLogout }) {
             </View>
           </View>
 
+          {/* Mic status — non-interactive, colour-coded for listener state */}
+          <MicStatus streamStatus={streamStatus} />
+
           {/* Logout — clearly visible white outline on dark band */}
           <TouchableOpacity style={styles.logoutBtn} onPress={onLogout} activeOpacity={0.8}>
             <Feather name="log-out" size={14} color="#FFFFFF" />
@@ -481,6 +549,17 @@ export default function HomeScreen({ profile, onLogout }) {
 
       {/* ── Content area with very subtle light orbs ───────── */}
       <FloatingOrbs lightMode />
+
+      {/* ── Mic permission denied — in-screen explainer ────── */}
+      {streamStatus === 'denied' && (
+        <TouchableOpacity style={styles.permissionBanner} onPress={() => Linking.openSettings()} activeOpacity={0.8}>
+          <Feather name="mic-off" size={14} color={TW.red600} />
+          <Text style={styles.permissionBannerText}>
+            Microphone access needed.{' '}
+            <Text style={styles.permissionBannerLink}>Open Settings</Text>
+          </Text>
+        </TouchableOpacity>
+      )}
 
       {/* ── Scenario running banner ─────────────────────────── */}
       {scenarioRunning ? (
@@ -650,6 +729,16 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
   },
+
+  permissionBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    marginHorizontal: 18, marginBottom: 10,
+    backgroundColor: TW.red100,
+    borderRadius: 12, borderWidth: 1, borderColor: TW.red300,
+    paddingHorizontal: 14, paddingVertical: 10,
+  },
+  permissionBannerText: { fontFamily: 'Domine_400Regular', color: TW.red600, fontSize: 13, flex: 1 },
+  permissionBannerLink: { fontFamily: 'Domine_700Bold', textDecorationLine: 'underline' },
 
   scenarioBanner: {
     flexDirection: 'row', alignItems: 'center', gap: 8,
