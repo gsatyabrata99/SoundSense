@@ -4,11 +4,12 @@
   "main": "index.js",
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
     "web": "expo start --web"
   },
   "dependencies": {
+    "@dr.pogodin/react-native-audio": "^1.18.0",
     "@expo-google-fonts/domine": "^0.4.2",
     "@expo/metro-runtime": "55.0.8-canary-20260327-0789fbc",
     "@react-navigation/native": "^7.2.1",
